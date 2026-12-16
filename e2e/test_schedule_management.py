@@ -121,20 +121,23 @@ def test_tc_2_overlapping_schedule_is_rejected_without_partial_slots(
     expect(slot_row(page, "11:00", "11:30")).to_have_count(0)
 
 
-def test_tc_3_break_touching_work_start_is_rejected(server: str, page: Page) -> None:
-    """TC-3. Граничный: перерыв начинается ровно в начале рабочего интервала.
+def test_tc_3_break_at_work_start_boundary(server: str, page: Page) -> None:
+    """TC-3. Граничный: перерыв встык с началом работы и соседнее допустимое значение.
 
     Предусловие: приложение запущено с демо-данными; время после 14:30 свободно.
-    Данные: рабочий интервал 15:00–17:00, перерыв 15:00–15:30.
-    Шаги: отправить форму, затем открыть расписание этой поликлиники на выбранную
-    дату.
-    Ожидаемый результат: ошибка «Перерыв должен находиться внутри рабочего
-    интервала.»; значения 15:00, 17:00, 15:00 и 15:30 сохранены в форме;
-    слот 15:00–15:30 не создан.
+    Данные: рабочий интервал 15:00–17:00; сначала перерыв 15:00–15:30 (совпадает с
+    началом работы), затем соседний допустимый перерыв 15:30–16:00.
+    Шаги: отправить форму с перерывом 15:00–15:30; убедиться в ошибке и сохранении
+    значений; исправить перерыв на 15:30–16:00 и отправить форму снова.
+    Ожидаемый результат: первая отправка отклонена с ошибкой «Перерыв должен
+    находиться внутри рабочего интервала.»; вторая создаёт ровно слоты 15:00–15:30,
+    16:00–16:30 и 16:30–17:00; слот 15:30–16:00 (время перерыва) отсутствует,
+    повторных слотов нет.
     Источник: README, «Правила данных» — перерыв должен целиком находиться внутри
-    рабочего интервала; tasks/task1.md — «Ошибка формы должна объяснять проблему».
+    рабочего интервала; tasks/task1.md — «Ошибка формы должна объяснять проблему»
+    и «Запись делится на получасовые слоты».
     """
-    day, clinic_id = open_schedule_form(page)
+    day, _ = open_schedule_form(page)
     fill_schedule_form(
         page,
         day=day,
@@ -151,8 +154,15 @@ def test_tc_3_break_touching_work_start_is_rejected(server: str, page: Page) -> 
     expect(page.get_by_label("Начало перерыва")).to_have_value("15:00")
     expect(page.get_by_label("Окончание перерыва")).to_have_value("15:30")
 
-    page.goto(f"/?clinic_id={clinic_id}&date={day}")
-    expect(slot_row(page, "15:00", "15:30")).to_have_count(0)
+    page.get_by_label("Начало перерыва").fill("15:30")
+    page.get_by_label("Окончание перерыва").fill("16:00")
+    submit_schedule(page)
+
+    expect(page.get_by_role("status")).to_have_text(SUCCESS_NOTICE)
+    expect(page.get_by_role("alert")).to_have_count(0)
+    for start, end in (("15:00", "15:30"), ("16:00", "16:30"), ("16:30", "17:00")):
+        expect(slot_row(page, start, end)).to_have_count(1)
+    expect(slot_row(page, "15:30", "16:00")).to_have_count(0)
 
 
 def test_tc_4_single_break_field_is_rejected(server: str, page: Page) -> None:
@@ -164,10 +174,13 @@ def test_tc_4_single_break_field_is_rejected(server: str, page: Page) -> None:
     дату.
     Ожидаемый результат: ошибка «Заполните оба поля перерыва или оставьте их
     пустыми.»; начало перерыва 16:00 осталось в форме, окончание пустое; слоты
-    не созданы, в расписании нет слота 15:00–15:30.
+    не созданы — в расписании отсутствуют все четыре слота интервала:
+    15:00–15:30, 15:30–16:00, 16:00–16:30 и 16:30–17:00.
     Источник: tasks/task1.md — поле «Необязательный перерыв: начало и окончание»;
-    README, «Правила данных» — перерыв необязателен, но если заполнен, должен
-    целиком находиться внутри рабочего интервала.
+    README, «Правила данных» — «Перерыв необязателен: либо оба его поля (начало и
+    окончание) заполнены, либо оба пусты»; OpenSpec «Проверка перерыва», сценарий
+    «Заполнено только одно поле перерыва» — «система не создаёт слоты и просит
+    заполнить оба поля перерыва или очистить оба».
     """
     day, clinic_id = open_schedule_form(page)
     fill_schedule_form(
@@ -184,4 +197,11 @@ def test_tc_4_single_break_field_is_rejected(server: str, page: Page) -> None:
     expect(page.get_by_label("Окончание перерыва")).to_have_value("")
 
     page.goto(f"/?clinic_id={clinic_id}&date={day}")
-    expect(slot_row(page, "15:00", "15:30")).to_have_count(0)
+    expect(slot_row(page, "14:00", "14:30").first).to_be_visible()
+    for start, end in (
+        ("15:00", "15:30"),
+        ("15:30", "16:00"),
+        ("16:00", "16:30"),
+        ("16:30", "17:00"),
+    ):
+        expect(slot_row(page, start, end)).to_have_count(0)
